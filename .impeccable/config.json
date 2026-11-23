@@ -1,0 +1,20 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter tight",
+        "createdAt": "2026-11-20T19:36:43.327Z",
+        "reason": "user confirmed: picked 'Bricolage Grotesque (Recommended)' option, which paired it with Inter Tight for body text"
+      },
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "createdAt": "2026-11-20T19:52:53.908Z",
+        "reason": "user confirmed: chose the Bricolage Grotesque option, which pairs it with Inter Tight for body text; the detector reads the Inter Tight declaration in ui/src/styles.css as Inter"
+      }
+    ]
+  }
+}

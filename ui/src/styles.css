@@ -1,0 +1,128 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Bricolage Grotesque"; font-style: normal; font-display: swap; font-weight: 200 800;
+  src: url("/fonts/bricolage-grotesque-latin-wght-normal.woff2") format("woff2-variations");
+}
+@font-face {
+  font-family: "Inter Tight"; font-style: normal; font-display: swap; font-weight: 100 900;
+  src: url("/fonts/inter-tight-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+@theme {
+  --font-sans: "Inter Tight", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque", "Inter Tight", ui-sans-serif, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Palette */
+  --color-green: #a3f7b5;
+  --color-petal: #ffc8dd;
+  --color-pink: #ffafcc;
+  --color-icy: #bde0fe;
+  --color-sky: #a2d2ff;
+
+  /* Neutrals: warm paper + ink */
+  --color-paper: #fbfaf7;
+  --color-card: #ffffff;
+  --color-wash: #f5f3ee;
+  --color-wash-2: #ebe8e1;
+  --color-line: #e6e2da;
+  --color-line-2: #d3cec4;
+  --color-ink: #17181c;
+  --color-ink-2: #2e3038;
+  --color-mute: #5f6068;
+  --color-faint: #8d8e96;
+
+  /* Readable text tones on pastel */
+  --color-ok: #17663a;
+  --color-bad: #9c1f4d;
+  --color-link: #1f5f9e;
+
+  --ease-out-quint: cubic-bezier(.22, 1, .36, 1);
+  --shadow-pop: 0 18px 44px -14px rgb(23 24 28 / .22), 0 2px 6px rgb(23 24 28 / .06);
+}
+
+@layer base {
+  html { scrollbar-color: var(--color-line-2) transparent; scrollbar-width: thin; }
+  body { @apply bg-paper text-ink font-sans antialiased; font-size: 14.5px; line-height: 1.55; }
+  h1, h2, h3 { @apply font-display tracking-tight; }
+  ::selection { background: var(--color-icy); }
+  code { @apply font-mono text-[.9em] bg-wash rounded px-1.5 py-px; }
+  :focus-visible { outline: 2px solid var(--color-ink); outline-offset: 2px; }
+}
+
+/* Thin, rounded scrollbars everywhere (Radix ScrollArea is used for the big panes) */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--color-line-2); border-radius: 99px; border: 3px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: var(--color-faint); }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* JSON code: soft syntax colours from the palette */
+.json-key { color: #9ccfff; }
+.json-str { color: #b8f5c6; }
+.json-num { color: #ffc8dd; }
+.json-todo { color: #17181c; background: #ffc8dd; border-radius: 3px; padding: 0 2px; }
+
+@keyframes pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } to { opacity: 1; transform: none; } }
+@keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+@keyframes scan { from { transform: scaleX(.08); } to { transform: scaleX(1); } }
+
+/* ---------- "How a bulk audit works" loops (5s, ease-out, transform/opacity/clip-path only) */
+.st { animation-duration: 5s; animation-iteration-count: infinite; animation-timing-function: cubic-bezier(.22, 1, .36, 1); }
+.st-type { animation-name: st-type; animation-timing-function: linear; }
+@keyframes st-type { 0%, 8% { clip-path: inset(0 100% 0 0); } 40%, 92% { clip-path: inset(0 0 0 0); } 100% { clip-path: inset(0 100% 0 0); } }
+.st-press { animation-name: st-press; }
+@keyframes st-press { 0%, 60% { transform: scale(1); } 66% { transform: scale(.92); } 74%, 100% { transform: scale(1); } }
+.st-cursor { animation-name: st-cursor; }
+@keyframes st-cursor { 0%, 38% { transform: translate(40px, 30px); opacity: 0; } 58%, 85% { transform: none; opacity: 1; } 100% { transform: translate(40px, 30px); opacity: 0; } }
+.st-fill { animation-name: st-fill; animation-timing-function: linear; }
+@keyframes st-fill { 0% { transform: scaleX(.04); } 85%, 95% { transform: scaleX(1); } 100% { transform: scaleX(.04); } }
+.st-scroll { animation-name: st-scroll; }
+@keyframes st-scroll { 0% { transform: none; } 85%, 95% { transform: translateY(-90px); } 100% { transform: none; } }
+.st-tick { transform: scale(0); opacity: 0; }
+.st-tick-0 { animation-name: st-tick-0; }
+@keyframes st-tick-0 { 0%, 5% { transform: scale(0); opacity: 0; } 12%, 95% { transform: none; opacity: 1; } 100% { transform: scale(0); opacity: 0; } }
+.st-tick-1 { animation-name: st-tick-1; }
+@keyframes st-tick-1 { 0%, 18% { transform: scale(0); opacity: 0; } 25%, 95% { transform: none; opacity: 1; } 100% { transform: scale(0); opacity: 0; } }
+.st-tick-2 { animation-name: st-tick-2; }
+@keyframes st-tick-2 { 0%, 31% { transform: scale(0); opacity: 0; } 38%, 95% { transform: none; opacity: 1; } 100% { transform: scale(0); opacity: 0; } }
+.st-tick-3 { animation-name: st-tick-3; }
+@keyframes st-tick-3 { 0%, 44% { transform: scale(0); opacity: 0; } 51%, 95% { transform: none; opacity: 1; } 100% { transform: scale(0); opacity: 0; } }
+.st-tick-4 { animation-name: st-tick-4; }
+@keyframes st-tick-4 { 0%, 57% { transform: scale(0); opacity: 0; } 64%, 95% { transform: none; opacity: 1; } 100% { transform: scale(0); opacity: 0; } }
+.st-tick-5 { animation-name: st-tick-5; }
+@keyframes st-tick-5 { 0%, 70% { transform: scale(0); opacity: 0; } 77%, 95% { transform: none; opacity: 1; } 100% { transform: scale(0); opacity: 0; } }
+.st-wait-0 { animation-name: st-wait-0; }
+@keyframes st-wait-0 { 0%, 25% { opacity: 1; } 30%, 97% { opacity: 0; } 100% { opacity: 1; } }
+.st-flip-0 { animation-name: st-flip-0; }
+@keyframes st-flip-0 { 0%, 25% { opacity: 0; transform: scale(.85); } 31%, 92% { opacity: 1; transform: none; } 100% { opacity: 0; transform: scale(.85); } }
+.st-wait-1 { animation-name: st-wait-1; }
+@keyframes st-wait-1 { 0%, 39% { opacity: 1; } 44%, 97% { opacity: 0; } 100% { opacity: 1; } }
+.st-flip-1 { animation-name: st-flip-1; }
+@keyframes st-flip-1 { 0%, 39% { opacity: 0; transform: scale(.85); } 45%, 92% { opacity: 1; transform: none; } 100% { opacity: 0; transform: scale(.85); } }
+.st-wait-2 { animation-name: st-wait-2; }
+@keyframes st-wait-2 { 0%, 53% { opacity: 1; } 58%, 97% { opacity: 0; } 100% { opacity: 1; } }
+.st-flip-2 { animation-name: st-flip-2; }
+@keyframes st-flip-2 { 0%, 53% { opacity: 0; transform: scale(.85); } 59%, 92% { opacity: 1; transform: none; } 100% { opacity: 0; transform: scale(.85); } }
+.st-drop-0 { animation-name: st-drop-0; }
+@keyframes st-drop-0 { 0%, 62% { transform: none; opacity: 1; } 70% { transform: translateY(10px); opacity: 0; } 74% { transform: translateY(-26px); opacity: 0; } 86%, 100% { transform: none; opacity: 1; } }
+.st-drop-1 { animation-name: st-drop-1; }
+@keyframes st-drop-1 { 0%, 62% { transform: none; opacity: 1; } 70% { transform: translateY(10px); opacity: 0; } 79% { transform: translateY(-26px); opacity: 0; } 91%, 100% { transform: none; opacity: 1; } }
+.st-drop-2 { animation-name: st-drop-2; }
+@keyframes st-drop-2 { 0%, 62% { transform: none; opacity: 1; } 70% { transform: translateY(10px); opacity: 0; } 84% { transform: translateY(-26px); opacity: 0; } 96%, 100% { transform: none; opacity: 1; } }
+.st-saved { animation-name: st-saved; }
+@keyframes st-saved { 0%, 60% { opacity: 1; transform: none; } 66%, 97% { opacity: 0; transform: translateY(4px); } 100% { opacity: 1; transform: none; } }
+
+/* Background drifts (Topography, SchemaDrift): compositor-only transforms */
+.topo-drift { animation: topo-drift 38s ease-in-out infinite alternate; transform-box: view-box; }
+@keyframes topo-drift { from { transform: translate(0, 0) scale(1); } to { transform: translate(34px, 22px) scale(1.06); } }
+.drift-up { animation: drift-up 90s linear infinite; will-change: transform; }
+@keyframes drift-up { from { transform: translateY(0); } to { transform: translateY(-50%); } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+  /* Step loops: show the finished frame instead of looping. */
+  .st, .topo-drift, .drift-up { animation: none !important; }
+  .st-tick, [class*="st-flip-"] { transform: none; opacity: 1; }
+  .st-cursor { opacity: 0; }
+}
