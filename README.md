@@ -12,7 +12,9 @@ Everything runs in the browser. No server, no account, no tracking.
 - **Start here:** a beginner guide that opens on first install: what schema is, which tool to use, key terms, where the code goes.
 - **Bulk audit:** a 4-step flow. Give it a domain (it reads robots.txt and sitemaps, including indexes and .gz files) or a CSV, Excel (.xlsx), Google Sheet or pasted URLs. It classifies each page, scores schema health, finds missing or partial schema, generates JSON-LD in bulk, and exports Excel, ZIP (one file per page + index), JSON or CSV.
 - **Needs review:** pages flagged for a human look: a page type it's unsure about, duplicate schema blocks (two Organization nodes), schema values not visible on the page (names, prices, ratings, both in existing and generated markup), canonical pointing elsewhere.
-- **Settings:** parallel requests, delay between requests, max URLs, and whether to respect robots.txt (on by default, and it honours Crawl-delay).
+- **Settings:** parallel requests, delay between requests, max URLs, whether to respect robots.txt (on by default, and it honours Crawl-delay), and whether to check JavaScript pages in a browser tab.
+
+**Schema added by JavaScript** (Angular, Next.js, tag managers): when a page's HTML shows no schema, it is opened in a real browser and the finished page is read. The extension uses a muted tab in a minimized window; the web app uses the installed Chrome, headless (`CHROME_PATH` to override, `RENDER_CONCURRENCY` default 3; off when `HOST` isn't local unless `RENDER_JS=1`). See `lib/jsSchema.js`.
 
 ### Install (developer mode)
 ```bash

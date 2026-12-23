@@ -5,6 +5,7 @@ import { classify } from './classify.js';
 import { PAGE_TYPES, recommendFor, satisfied } from './schemaTypes.js';
 import { generateSchema, scriptTag } from './generate.js';
 import { parseRobots } from './robots.js';
+import { resolveHtml } from './jsSchema.js';
 import { reviewFlags, contentMismatches, duplicateTypes } from './review.js';
 
 const jobs = new Map();
@@ -24,6 +25,7 @@ export async function createJob(input) {
       concurrency: Math.max(1, Math.min(10, Number(input.concurrency) || CONCURRENCY)),
       delayMs: Math.max(0, Math.min(10000, Number(input.delayMs) || 0)),
       respectRobots: input.respectRobots !== false,
+      renderJs: input.renderJs !== false,
     },
     robots: new Map(),
     createdAt: Date.now(),
@@ -140,7 +142,9 @@ async function scanUrl(job, url) {
     base.httpStatus = res.status;
     if (!res.ok) return { ...base, error: `HTTP ${res.status}` };
     if (res.contentType && !/html|xhtml/i.test(res.contentType)) return { ...base, error: `Not an HTML page (${res.contentType.split(';')[0]})` };
-    const page = extractPage(res.text, res.url);
+    // Schema added by JavaScript isn't in the raw HTML: check in a browser before saying there is none.
+    const seen = await resolveHtml(res.text, res.url, { render: job.settings.renderJs });
+    const page = extractPage(seen.html, res.url);
     await getSite(job, page.origin);
     job.pages.set(url, page);
     const cls = classify(page, res.url);
@@ -158,6 +162,7 @@ async function scanUrl(job, url) {
       existingTypes: page.schema.types,
       topTypes: page.schema.topTypes,
       sources: page.schema.sources,
+      schemaVia: seen.via,
       issues: page.schema.issues,
       faqCount: page.faqs.length,
       videoCount: page.videos.length,

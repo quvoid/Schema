@@ -90,6 +90,8 @@ export function reviewFlags(result, page) {
   if (mm.length) {
     flags.push({ code: 'mismatch', message: `Existing schema says things not visible on the page: ${mm.slice(0, 3).map((m) => `${m.type} ${m.prop} "${m.value}"`).join('; ')}`, items: mm });
   }
+  if (result.schemaVia === 'embedded') flags.push({ code: 'js-partial', message: "This page adds its schema with JavaScript and couldn't be opened in a browser. The list may be incomplete; check it with Google's Rich Results Test." });
+  if (result.schemaVia === 'unrendered') flags.push({ code: 'js-unchecked', message: "No schema in the page's HTML, but JavaScript could still be adding some. It couldn't be opened in a browser to check." });
   if (result.canonicalMismatch) flags.push({ code: 'canonical', message: `Canonical points elsewhere (${result.canonical}). Schema usually belongs on the canonical URL.` });
   return flags;
 }

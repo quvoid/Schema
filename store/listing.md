@@ -26,6 +26,7 @@ BULK AUDIT
 • Detects each page's type, reports which pages have, lack or partly have schema, and generates JSON-LD for the gaps. Export Excel, ZIP, JSON or CSV.
 • Needs review: flags duplicate schema, values that aren't visible on the page, and pages whose type is unclear.
 • Beginner friendly: a Start here guide explains schema, the tools and where to paste the code.
+• Finds schema added by JavaScript: pages that show none in their HTML are opened in a background tab to make sure.
 • Polite by default: respects robots.txt and Crawl-delay, with adjustable parallelism and delay.
 
 PRIVACY

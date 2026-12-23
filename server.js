@@ -7,6 +7,8 @@ import { PAGE_TYPES, SCHEMA_NOTES } from './lib/schemaTypes.js';
 import { loadVocab, vocabStats, validateBlocks, propertiesFor, isKnownType } from './lib/vocab.js';
 import { analyzeUrl, validateUrl } from './lib/prefill.js';
 import { blocksFromSnippet } from './lib/structured.js';
+import { setRenderer } from './lib/jsSchema.js';
+import { renderUrl, chromePath } from './lib/render.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'build', 'ui');
 const PORT = Number(process.env.PORT || 4317);
@@ -107,6 +109,13 @@ const server = http.createServer(async (req, res) => {
     return send(res, e.status || 400, { error: e.message });
   }
 });
+
+// Open JavaScript-built pages in local Chrome. Only when the server is private to this
+// machine: a rendered page's own scripts could otherwise reach the server's network.
+if (/^(127\.|localhost$|::1$)/.test(HOST) || process.env.RENDER_JS === '1') {
+  if (chromePath()) setRenderer(renderUrl);
+  else console.log('  Chrome not found: schema added by JavaScript may be missed (set CHROME_PATH).');
+}
 
 // If the port is taken (e.g. another dev server), try the next few.
 let port = PORT;

@@ -12,7 +12,7 @@ export default function Settings() {
   const set = (k) => (e) => setS({ ...s, [k]: e.target ? e.target.value : e });
   const save = async (e) => {
     e.preventDefault();
-    await ext().saveSettings({ concurrency: clamp(s.concurrency, 1, 10, 4), delayMs: clamp(s.delayMs, 0, 10000, 0), maxUrls: clamp(s.maxUrls, 1, 5000, 250), respectRobots: !!s.respectRobots });
+    await ext().saveSettings({ concurrency: clamp(s.concurrency, 1, 10, 4), delayMs: clamp(s.delayMs, 0, 10000, 0), maxUrls: clamp(s.maxUrls, 1, 5000, 250), respectRobots: !!s.respectRobots, renderJs: !!s.renderJs });
     toast.success('Settings saved');
   };
   return (
@@ -25,6 +25,10 @@ export default function Settings() {
           <Field label="Pause between pages (ms)"><Input type="number" min={0} max={10000} step={50} value={s.delayMs} onChange={set('delayMs')} /></Field>
           <Field label="Default page limit"><Input type="number" min={1} max={5000} value={s.maxUrls} onChange={set('maxUrls')} /></Field>
           <div className="self-end pb-2.5"><Checkbox checked={!!s.respectRobots} onChange={set('respectRobots')} label="Respect robots.txt" /></div>
+          <div className="sm:col-span-2">
+            <Checkbox checked={!!s.renderJs} onChange={set('renderJs')} label="Check JavaScript pages in a browser tab" />
+            <p className="mt-1 text-[12px] text-mute">If a page shows no schema, we open it in a minimized window to make sure. Slower, but accurate. Uses your logins on that site.</p>
+          </div>
           <div className="sm:col-span-2"><Button variant="primary" type="submit">Save</Button></div>
         </form>
       </HeroCard>

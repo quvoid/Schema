@@ -7,6 +7,10 @@ import { createJob, getJob, snapshot, overrideType, generateFor, resultsCsv, can
 import { PAGE_TYPES, SCHEMA_NOTES } from './lib/schemaTypes.js';
 import { fetchUrl } from './lib/http.js';
 import { getSettings } from './settings.js';
+import { setRenderer, resolveHtml } from './lib/jsSchema.js';
+import { renderUrl } from './render.js';
+
+setRenderer(renderUrl);
 
 let ready = null;
 export function loadVocab() {
@@ -40,7 +44,8 @@ async function readUrl(url) {
   let home = null;
   const u = new URL(res.url);
   if (u.pathname.replace(/\/$/, '') !== '') { try { const h = await fetchUrl(u.origin + '/'); if (h.ok) home = { html: h.text, url: h.url }; } catch { /* ignore */ } }
-  return { html: res.text, url: res.url, status: res.status, home };
+  const { html } = res.ok ? await resolveHtml(res.text, res.url, { render: (await getSettings()).renderJs }) : { html: res.text };
+  return { html, url: res.url, status: res.status, home };
 }
 
 /** Use the live tab when the URL is the tab's own (or empty); otherwise fetch. */
@@ -79,7 +84,7 @@ export async function backend(path, body = {}, method = 'POST') {
   if (p === '/api/meta') return { pageTypes: PAGE_TYPES, schemaNotes: SCHEMA_NOTES };
   if (p === '/api/jobs' && method === 'POST') {
     const s = await getSettings();
-    const job = await createJob({ concurrency: s.concurrency, delayMs: s.delayMs, respectRobots: s.respectRobots, ...body });
+    const job = await createJob({ concurrency: s.concurrency, delayMs: s.delayMs, respectRobots: s.respectRobots, renderJs: s.renderJs, ...body });
     return { id: job.id };
   }
   const m = /^\/api\/jobs\/([\w-]+)(\/[\w-]+)?$/.exec(p);

@@ -9,7 +9,7 @@ import BeforeAfter, { BeforeAfterTable } from '../components/BeforeAfter.jsx';
 import { zip, xlsxText } from '../lib/xlsx.js';
 
 const STATUS = { none: ['No schema', 'bad'], partial: ['Partial', 'warn'], complete: ['Complete', 'ok'], error: ['Failed', 'mute'] };
-const FLAG_LABEL = { 'low-confidence': 'page type is a guess', duplicate: 'same type added twice', mismatch: 'values not on the page', canonical: 'canonical points elsewhere' };
+const FLAG_LABEL = { 'low-confidence': 'page type is a guess', duplicate: 'same type added twice', mismatch: 'values not on the page', canonical: 'canonical points elsewhere', 'js-partial': 'JavaScript schema, may be incomplete', 'js-unchecked': 'JavaScript not checked' };
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const PAGE = 100;
 const pl = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
