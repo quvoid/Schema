@@ -11,7 +11,7 @@ import { build } from 'vite';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ext = path.join(root, 'extension');
 const LIB = ['html.js', 'schemaTypes.js', 'vocabCore.js', 'structured.js', 'extract.js', 'classify.js', 'generate.js',
-  'analyze.js', 'embedded.js', 'dates.js', 'jobs.js', 'sitemap.js', 'robots.js', 'review.js', 'jsSchema.js'];
+  'analyze.js', 'embedded.js', 'dates.js', 'jobs.js', 'sitemap.js', 'robots.js', 'review.js', 'jsSchema.js', 'settle.js', 'wayback.js'];
 
 // ---------- UI bundle
 await build({ configFile: path.join(root, 'vite.config.js'), logLevel: 'warn' });

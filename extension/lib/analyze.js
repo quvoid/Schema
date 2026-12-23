@@ -131,21 +131,49 @@ function priceFromText(text) {
 }
 
 /** A named byline: meta author, rel=author, byline/author elements, "By Name" text, app data. */
-function bylineFromHtml(html, pageUrl, page, embArt) {
-  const clean = (t) => stripTags(t).replace(/^(by|written by|author:?|posted by|published by)\s+/i, '').replace(/\s*[|,·•].*$/, '').trim();
-  const ok = (t) => t && t.length >= 3 && t.length <= 60 && /[a-z]/i.test(t) && !/^(admin|administrator|team|staff|guest|unknown|share|follow)$/i.test(t) && t.split(/\s+/).length <= 6;
-  if (ok(page.author) && !/^https?:/.test(page.author)) return { name: page.author, source: '<meta name="author">' };
+export function bylineFromHtml(html, pageUrl, page, embArt) {
+  const LABEL = /^(?:about\s+the\s+)?(?:written\s+by|posted\s+by|published\s+by|authored\s+by|author|by)\s*:?\s+/i;
+  const clean = (t) => { let x = stripTags(t); while (LABEL.test(x)) x = x.replace(LABEL, ''); return x.replace(/\s*[|,·•].*$/, '').trim(); };
+  const ok = (t) => t && t.length >= 3 && t.length <= 60 && /[a-z]/i.test(t) && !/^[_@#]|^https?:|\.(com|in|org|net|io|co)$/i.test(t)
+    && !/^(admin|administrator|team|staff|guest|unknown|share|follow|editor|author)$/i.test(t) && t.split(/\s+/).length <= 6;
+  const full = (t) => ok(t) && /\s/.test(t); // page elements: a single word is more often a label than a name
+  const site = String(page.siteName || '').toLowerCase();
+  const isSite = (t) => t.toLowerCase() === site || t.toLowerCase() === new URL(pageUrl).hostname.replace(/^www\./, '').split('.')[0];
+  const meta = ok(page.author) ? { name: clean(page.author), source: '<meta name="author">' } : null;
+  if (meta && !isSite(meta.name)) return meta;
   let m = /<a\b([^>]*\brel=["'][^"']*\bauthor\b[^"']*["'][^>]*)>([\s\S]*?)<\/a>/i.exec(html);
   if (m && ok(clean(m[2]))) return { name: clean(m[2]), url: absUrl(parseAttrs(`<a ${m[1]}>`).href, pageUrl) || '', source: 'rel="author" link' };
   for (const mm of html.matchAll(/<(a|span|div|p)\b([^>]*(?:class|itemprop|data-testid)=["'][^"']*\b(?:author|byline|writer)[^"']*["'][^>]*)>([\s\S]{0,400}?)<\/\1>/gi)) {
     const t = clean(mm[3]);
-    if (ok(t)) return { name: t, url: mm[1] === 'a' ? absUrl(parseAttrs(`<a ${mm[2]}>`).href, pageUrl) || '' : '', source: 'byline element' };
+    if (full(t)) return { name: t, url: mm[1] === 'a' ? absUrl(parseAttrs(`<a ${mm[2]}>`).href, pageUrl) || '' : '', source: 'byline element' };
   }
   // ¶ marks block boundaries so a name can't run on into the next paragraph.
-  m = /(?:^|[\s>|])(?:By|Written by|Published by|Posted by|Authored by)\s+([A-Z][\w.'&-]+(?:\s+[A-Z][\w.'&-]+){0,4})\b/.exec(stripTags(html.slice(0, 300000).replace(/<\/(p|div|li|h[1-6]|td|section|article)>|<br\s*\/?>/gi, ' ¶ $&')));
-  if (m && ok(m[1])) return { name: m[1], source: '"By …" in page text' };
+  m = /(?:^|[\s>|¶])(?:By|Written [Bb]y|Published [Bb]y|Posted [Bb]y|Authored [Bb]y|Author(?=\s*:))[\s:¶]+([A-Z][\w.'&-]+(?:\s+[A-Z][\w.'&-]+){0,4})\b/.exec(stripTags(html.slice(0, 300000).replace(/<\/(p|div|li|h[1-6]|td|section|article|span)>|<br\s*\/?>/gi, ' ¶ $&')));
+  if (m && full(m[1])) return { name: m[1], source: '"By …" in page text' };
+  // A link to an author page close to the title.
+  const at = html.search(/<h1\b/i);
+  if (at >= 0) for (const mm of html.slice(Math.max(0, at - 2000), at + 6000).matchAll(/<a\b([^>]*\bhref=["'][^"']*\/authors?\/[^"']+["'][^>]*)>([\s\S]{0,300}?)<\/a>/gi)) {
+    if (full(clean(mm[2]))) return { name: clean(mm[2]), url: absUrl(parseAttrs(`<a ${mm[1]}>`).href, pageUrl) || '', source: 'author page link' };
+  }
   if (ok(embArt?.author)) return { name: embArt.author, source: 'page app data (CMS)' };
-  return null;
+  return meta; // only the site's own name: credited as an organization
+}
+
+const ORG_BYLINE = /\b(team|desk|editorial|staff|newsroom|bureau)\b/i;
+
+/** Dates and author for a page, from every source: schema, meta tags, CMS data, visible text. */
+export function articleFacts(html, pageUrl, page, siteName = page.siteName || '') {
+  const nodes = page.schema?.entities || [];
+  const embArt = embeddedArticle(html, pageUrl, page.h1 || page.title);
+  const dates = findDates(html, page, nodes, pageUrl, embArt);
+  const declared = nodes.filter((n) => /Article|BlogPosting/.test(JSON.stringify(n['@type']))).flatMap((n) => [].concat(n.author || []))
+    .find((a) => (typeof a === 'string' ? a : a?.name));
+  const by = declared ? { name: typeof declared === 'string' ? declared : String(declared.name), url: typeof declared.url === 'string' ? declared.url : '' } : bylineFromHtml(html, pageUrl, page, embArt);
+  const org = by && (/Organization/.test(JSON.stringify(declared?.['@type'] || '')) || ORG_BYLINE.test(by.name) || (siteName && by.name.toLowerCase().includes(siteName.toLowerCase())));
+  return {
+    published: dates.published, modified: dates.modified, dateConflict: dates.conflict,
+    byline: by ? { type: org ? 'Organization' : 'Person', name: by.name, url: by.url || '' } : null,
+  };
 }
 
 /** Pure analysis of a page's HTML (used by the server and the extension). */
@@ -244,15 +272,15 @@ export function analyzeHtml(html, finalUrl, homeHtml = null, homeUrl = null) {
         const declared = str(author.name) || str(a.author);
         const found = declared ? { name: declared, url: url(author.url), source: 'Article schema' } : bylineFromHtml(html, res.url, page, embArt);
         // A team/desk byline ("Team Mirae Asset Sharekhan", "Editorial Desk") is an organisation, not a person.
-        const orgByline = found && (/\b(team|desk|editorial|staff|newsroom|bureau)\b/i.test(found.name) || (siteName && found.name.toLowerCase().includes(siteName.toLowerCase())));
+        const orgByline = found && (ORG_BYLINE.test(found.name) || (siteName && found.name.toLowerCase().includes(siteName.toLowerCase())));
         if (found) return { authorType: [].concat(author['@type'] || []).map(normalizeType)[0] === 'Organization' || orgByline ? 'Organization' : 'Person', authorName: found.name, authorUrl: found.url || '', authorSource: found.source };
         // No named writer anywhere: Google's guidance is to credit the publishing organization.
         return { authorType: 'Organization', authorName: values.organization.name || siteName, authorUrl: page.origin + '/', authorSource: 'no byline on the page, so the publisher is credited as author' };
       })(),
       publisherName: str(pub.name) || siteName,
       publisherLogo: url(pub.logo) || site.logo || '',
-      datePublished: toIso(str(a.datePublished)) || PUB,
-      dateModified: toIso(str(a.dateModified)) || MOD,
+      datePublished: PUB || toIso(str(a.datePublished)),
+      dateModified: MOD || toIso(str(a.dateModified)),
     };
   }
 

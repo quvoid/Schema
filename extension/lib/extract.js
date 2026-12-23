@@ -1,4 +1,4 @@
-import { decode, parseAttrs, stripTags, openTags, absUrl, uniq, truncate } from './html.js';
+import { decode, parseAttrs, stripTags, openTags, absUrl, uniq, truncate, scripts } from './html.js';
 import { normalizeType, validateEntity } from './schemaTypes.js';
 import { vocabReady, vocabIssues } from './vocabCore.js';
 
@@ -26,6 +26,7 @@ function parseJsonLd(raw) {
       const s2 = s.replace(/,\s*([}\]])/g, '$1').replace(/[\u0000-\u001F]+/g, ' ');
       return { ok: true, data: JSON.parse(s2), lenient: true };
     } catch {
+      if (/&(quot|#34|#x22);/i.test(s)) return { ok: false, error: 'the quotes are written as &quot; (HTML-escaped), so search engines can\'t read it' };
       return { ok: false, error: e1.message };
     }
   }
@@ -62,10 +63,10 @@ function extractSchema(html) {
   const topTypes = [];
   const entities = [];
 
-  for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
-    const attrs = parseAttrs(`<script ${m[1]}>`);
+  for (const m of scripts(html)) {
+    const attrs = parseAttrs(`<script ${m.attrs}>`);
     if (!/application\/ld\+json/i.test(attrs.type || '')) continue;
-    const parsed = parseJsonLd(m[2]);
+    const parsed = parseJsonLd(m.body);
     if (!parsed.ok) {
       issues.push({ severity: 'error', type: 'JSON-LD', message: `Invalid JSON-LD: ${parsed.error}` });
       blocks.push({ ok: false });
@@ -297,7 +298,7 @@ export function extractPage(html, pageUrl) {
     siteName: metas['og:site_name'] || metas['application-name'] || '',
     published: metas['article:published_time'] || metas['datepublished'] || itemprops.datePublished || metas['date'] || null,
     modified: metas['article:modified_time'] || metas['og:updated_time'] || itemprops.dateModified || null,
-    author: metas.author || metas['article:author'] || metas['twitter:creator'] || itemprops.author || null,
+    author: [metas.author, metas['article:author'], itemprops.author].find((x) => x && !/^[_@#]/.test(x)) || null, // twitter:creator is a handle, not a name
     robots: (metas.robots || '').toLowerCase(),
     noindex: /noindex/.test(metas.robots || '') || /noindex/.test(metas.googlebot || ''),
     firstParagraph,

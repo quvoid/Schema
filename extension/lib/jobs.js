@@ -5,10 +5,15 @@ import { classify } from './classify.js';
 import { PAGE_TYPES, recommendFor, satisfied } from './schemaTypes.js';
 import { generateSchema, scriptTag } from './generate.js';
 import { parseRobots } from './robots.js';
-import { resolveHtml } from './jsSchema.js';
+import { resolveHtml, isBlockedPage, isSoft404, openInBrowser } from './jsSchema.js';
+import { firstSaved } from './wayback.js';
+import { toIso } from './dates.js';
+import { validateBlocks, vocabReady } from './vocabCore.js';
+import { articleFacts } from './analyze.js';
 import { reviewFlags, contentMismatches, duplicateTypes } from './review.js';
 
 const jobs = new Map();
+const RETRY_PAUSE_MS = Number(globalThis.process?.env?.RETRY_PAUSE_MS ?? 3000);
 const JOB_TTL_MS = 6 * 60 * 60 * 1000;
 const ENV = globalThis.process?.env || {};
 const MAX_URLS = Number(ENV.MAX_URLS || 5000);
@@ -39,6 +44,7 @@ export async function createJob(input) {
     byUrl: new Map(),
     pages: new Map(),
     sites: new Map(),
+    probes: new Map(),
     discovery: null,
     error: null,
     cancelled: false,
@@ -69,6 +75,11 @@ function gc() {
   for (const [id, j] of jobs) if (now - j.createdAt > JOB_TTL_MS) jobs.delete(id);
 }
 
+/** Failures worth a second try: timeouts, dropped connections, "busy" answers. Not 404, 403 or 500. */
+function isTemporary(r) {
+  return r.status === 'error' && ([408, 429, 502, 503, 504].includes(r.httpStatus) || /timed out|network error|ECONNRESET|ETIMEDOUT|EAI_AGAIN|UND_ERR|socket/i.test(r.error || ''));
+}
+
 async function run(job) {
   job.phase = 'discovering';
   let urls;
@@ -90,17 +101,44 @@ async function run(job) {
   if (urls.length > job.max) { job.discovery.truncated = true; urls = urls.slice(0, job.max); }
   job.discovery.scanned = urls.length;
   job.total = urls.length;
+  // How many scanned pages sit under each URL: /blog/insurance with posts below it is a category, not a post.
+  job.children = new Map();
+  for (const u of urls) {
+    const { origin, pathname } = new URL(u);
+    const segs = pathname.split('/').filter(Boolean);
+    for (let i = 1; i < segs.length; i++) { const k = `${origin}/${segs.slice(0, i).join('/')}`; job.children.set(k, (job.children.get(k) || 0) + 1); }
+  }
   job.phase = 'scanning';
   job.message = `Scanning ${urls.length} URLs…`;
 
-  await pool(urls, job.settings.concurrency, async (url) => {
-    const r = await scanUrl(job, url);
-    if (job.settings.delayMs) await sleep(job.settings.delayMs);
+  const retry = [];
+  const record = (r) => {
     job.results.push(r);
     job.byUrl.set(r.url, r);
     job.done++;
     job.message = `Scanned ${job.done} of ${job.total}`;
+  };
+  await pool(urls, job.settings.concurrency, async (url) => {
+    const r = await scanUrl(job, url);
+    if (job.settings.delayMs) await sleep(job.settings.delayMs);
+    // Clients read results by position, so a page that may recover is held back, not replaced later.
+    if (isTemporary(r)) { retry.push(r); return; }
+    record(r);
   }, () => job.cancelled);
+
+  // Second, gentler pass for pages that were slow or briefly unavailable.
+  if (retry.length && !job.cancelled) {
+    job.message = `Trying ${retry.length} slow page${retry.length > 1 ? 's' : ''} again…`;
+    await sleep(RETRY_PAUSE_MS);
+    let failedInRow = 0;
+    await pool(retry.splice(0), 2, async (first) => {
+      if (job.cancelled || failedInRow >= 8) { record(first); return; } // the site is down, not slow
+      const r = await scanUrl(job, first.url);
+      failedInRow = isTemporary(r) ? failedInRow + 1 : 0;
+      record(isTemporary(r) ? { ...r, error: `${r.error} (tried twice)` } : r);
+    });
+  }
+  retry.forEach(record);
 
   job.phase = job.cancelled ? 'cancelled' : 'done';
   job.message = job.cancelled ? `Stopped after ${job.done} URLs` : `Finished: ${job.done} URLs scanned`;
@@ -112,7 +150,8 @@ function getSite(job, origin) {
     const p = (async () => {
       try {
         const res = await fetchUrl(origin + '/');
-        return siteProfile(res.ok ? extractPage(res.text, res.url) : null, origin);
+        const { html } = res.ok ? await resolveHtml(res.text, res.url, { render: job.settings.renderJs }) : { html: '' };
+        return siteProfile(html ? extractPage(html, res.url) : null, origin);
       } catch { return siteProfile(null, origin); }
     })();
     job.sites.set(origin, p);
@@ -140,36 +179,93 @@ async function scanUrl(job, url) {
     const res = await fetchUrl(url);
     base.finalUrl = res.url;
     base.httpStatus = res.status;
+    const render = job.settings.renderJs;
+    // 403, or an "are you human?" page: the site refuses automated requests, not necessarily this browser.
+    if (res.status === 403 || res.status === 202 || (res.ok && isBlockedPage(res.text))) {
+      const own = render ? await openInBrowser(res.url) : null;
+      if (!own) return { ...base, error: BLOCKED };
+      return (await analysePage(job, url, base, { html: own.html, via: 'browser', checked: true }, own.html)).result;
+    }
     if (!res.ok) return { ...base, error: `HTTP ${res.status}` };
     if (res.contentType && !/html|xhtml/i.test(res.contentType)) return { ...base, error: `Not an HTML page (${res.contentType.split(';')[0]})` };
     // Schema added by JavaScript isn't in the raw HTML: check in a browser before saying there is none.
-    const seen = await resolveHtml(res.text, res.url, { render: job.settings.renderJs });
-    const page = extractPage(seen.html, res.url);
-    await getSite(job, page.origin);
-    job.pages.set(url, page);
-    const cls = classify(page, res.url);
-    return evaluate({
-      ...base,
-      title: page.title,
-      redirected: res.url !== url,
-      canonical: page.canonical,
-      canonicalMismatch: !!page.canonical && page.canonical.replace(/\/$/, '') !== res.url.replace(/\/$/, ''),
-      noindex: page.noindex,
-      detectedType: cls.type,
-      confidence: cls.confidence,
-      reasons: cls.reasons,
-      alternatives: cls.alternatives,
-      existingTypes: page.schema.types,
-      topTypes: page.schema.topTypes,
-      sources: page.schema.sources,
-      schemaVia: seen.via,
-      issues: page.schema.issues,
-      faqCount: page.faqs.length,
-      videoCount: page.videos.length,
-    }, page, cls.type);
+    const seen = await resolveHtml(res.text, res.url, { render });
+    const first = await analysePage(job, url, base, seen, res.text);
+    if (!render || seen.checked || seen.via !== 'html' || first.result.status === 'complete' || !/<script\b/i.test(res.text)) return first.result;
+    // Some schema is there but not all: JavaScript may add the rest. Pages made from the same
+    // template behave alike, so open three of each kind, and all of them if any gains something.
+    const probe = await joinProbe(job, `${first.page.origin}|${new URL(res.url).pathname.split('/')[1]}|${first.result.pageType}|${[...first.result.existingTypes].sort()}`);
+    if (!probe) return first.result;
+    let more = null;
+    try { more = await resolveHtml(res.text, res.url, { render, force: true }); } finally { probe(more?.via === 'browser'); }
+    return more.via === 'browser' || more.movedTo ? (await analysePage(job, url, base, more, res.text)).result : first.result;
   } catch (e) {
     return { ...base, error: e.message };
   }
+}
+
+const BLOCKED = 'This site refuses automated checks. Open the page in Chrome and use the side panel ("This tab")';
+
+/** Should this page be opened too? Returns a callback for the outcome, or null for no. */
+async function joinProbe(job, key) {
+  if (!job.probes.has(key)) job.probes.set(key, { tries: [], gained: false });
+  const p = job.probes.get(key);
+  if (p.gained) return () => {};
+  if (p.tries.length < 3) {
+    let done;
+    p.tries.push(new Promise((r) => { done = r; }));
+    return (gained) => { p.gained ||= gained; done(); };
+  }
+  await Promise.all(p.tries);
+  return p.gained ? () => {} : null;
+}
+
+async function analysePage(job, url, base, seen, rawHtml) {
+  const page = extractPage(seen.html, base.finalUrl);
+  const site = await getSite(job, page.origin);
+  job.pages.set(url, page);
+  // Google reads noindex in the first HTML and may stop there, whatever JavaScript does later.
+  const rawNoindex = seen.via === 'browser' && extractPage(rawHtml, base.finalUrl).noindex;
+  const noindexByHtml = rawNoindex && !page.noindex;
+  page.noindex ||= rawNoindex;
+  const cls = classify(page, base.finalUrl, { childCount: job.children.get(url.split(/[?#]/)[0].replace(/\/+$/, '')) || 0 });
+  // After classify(): these come from more sources than the signals its scoring was tuned on.
+  const facts = articleFacts(seen.html, base.finalUrl, page, site.name);
+  // On index pages a date in the text belongs to one of the posts listed there.
+  if (['home', 'listing', 'product_category'].includes(cls.type)) {
+    for (const k of ['published', 'modified']) if (facts[k] && !/schema|<meta/.test(facts[k].source)) facts[k] = null;
+    facts.byline = null;
+  }
+  page.published = facts.published?.value || null;
+  page.modified = facts.modified?.value || null;
+  page.byline = facts.byline;
+  const result = evaluate({
+    ...base,
+    title: page.title,
+    redirected: base.finalUrl !== url,
+    canonical: page.canonical,
+    canonicalMismatch: !!page.canonical && page.canonical.replace(/\/$/, '') !== base.finalUrl.replace(/\/$/, ''),
+    noindex: page.noindex,
+    noindexByHtml,
+    soft404: isSoft404(seen.html),
+    movedTo: seen.movedTo || '',
+    detectedType: cls.type,
+    confidence: cls.confidence,
+    reasons: cls.reasons,
+    alternatives: cls.alternatives,
+    existingTypes: page.schema.types,
+    topTypes: page.schema.topTypes,
+    sources: page.schema.sources,
+    schemaVia: seen.via,
+    published: facts.published,
+    modified: facts.modified,
+    author: facts.byline?.name || '',
+    dateConflict: facts.dateConflict,
+    issues: page.schema.issues,
+    faqCount: page.faqs.length,
+    videoCount: page.videos.length,
+  }, page, cls.type);
+  return { result, page };
 }
 
 function evaluate(result, page, pageType) {
@@ -195,16 +291,39 @@ function evaluate(result, page, pageType) {
   return out;
 }
 
-export function overrideType(job, url, pageType) {
-  if (!PAGE_TYPES[pageType]) throw new Error('Unknown page type');
+/** Re-evaluate one result with changes and put it back in its place. */
+function amend(job, url, changes, pageType) {
   const r = job.byUrl.get(url);
   const page = job.pages.get(url);
   if (!r || !page) throw new Error('URL not found in this scan (or it failed to load)');
-  const updated = evaluate({ ...r, overridden: pageType !== r.detectedType }, page, pageType);
-  const idx = job.results.indexOf(r);
-  job.results[idx] = updated;
+  const updated = evaluate({ ...r, ...changes }, page, pageType || r.pageType);
+  job.results[job.results.indexOf(r)] = updated;
   job.byUrl.set(url, updated);
   return updated;
+}
+
+export function overrideType(job, url, pageType) {
+  if (!PAGE_TYPES[pageType]) throw new Error('Unknown page type');
+  return amend(job, url, { overridden: pageType !== job.byUrl.get(url)?.detectedType }, pageType);
+}
+
+/** The user settles a page's publish date; it goes into the generated code. */
+export function setPublished(job, url, date) {
+  const value = toIso(date);
+  if (!value) throw new Error('Enter a full date, like 2024-05-27');
+  const updated = amend(job, url, { published: { value, source: 'set by you' }, dateConflict: null });
+  job.pages.get(url).published = value;
+  return updated;
+}
+
+/** Look pages up in the Wayback Machine, two at a time to be kind to it. */
+export async function checkWayback(job, urls) {
+  const out = [];
+  await pool([].concat(urls || []).slice(0, 10).filter((u) => job.pages.has(u)), 2, async (url) => {
+    const saved = job.byUrl.get(url)?.wayback;
+    out.push(amend(job, url, { wayback: saved && !saved.error ? saved : await firstSaved(url) }));
+  });
+  return out;
 }
 
 export function summarize(job) {
@@ -251,7 +370,22 @@ export function snapshot(job, since = 0) {
   };
 }
 
-export async function generateFor(job, urls) {
+/** Run generated code through the validator. Blanks the user still has to fill in are counted apart from real problems. */
+export function checkCode(graph) {
+  if (!vocabReady()) return null;
+  const report = validateBlocks([{ format: 'JSON-LD', data: graph }]);
+  const issues = []; let blanks = 0;
+  const walk = (n, trail) => {
+    const note = (list, where) => { for (const i of list || []) { if (/still holds a placeholder/.test(i.message)) blanks++; else issues.push({ severity: i.severity, message: `${where}: ${i.message}` }); } };
+    note(n.issues, trail);
+    for (const p of n.props || []) { note(p.issues, `${trail}.${p.name}`); for (const it of p.items || []) if (it.node) walk(it.node, `${trail}.${p.name}`); }
+  };
+  report.items.forEach((it) => walk(it, it.type));
+  const { errors } = report; const warnings = issues.filter((i) => i.severity !== 'error').length;
+  return { status: errors ? 'errors' : blanks ? 'blanks' : 'passed', errors, warnings, blanks, issues, report };
+}
+
+export async function generateFor(job, urls, { details } = {}) {
   const targets = urls?.length ? urls : job.results.map((r) => r.url);
   const single = targets.length === 1;
   const out = [];
@@ -260,9 +394,12 @@ export async function generateFor(job, urls) {
     const page = job.pages.get(url);
     if (!r || !page) { out.push({ url, error: 'Not available (page failed to load)' }); continue; }
     const site = await getSite(job, page.origin);
-    const g = generateSchema(r, page, site);
+    const g = generateSchema(r, page, site, { details });
     const nodes = [].concat(g.graph?.['@graph'] || g.graph);
+    const { report, ...validation } = checkCode(g.graph) || {};
     out.push({
+      validation: validation.status ? validation : null,
+      report: single ? report : undefined, // the full tree is large
       mismatches: contentMismatches(nodes, page),
       duplicates: duplicateTypes(nodes),
       url,

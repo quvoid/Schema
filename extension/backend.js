@@ -3,14 +3,14 @@
 import { initVocab, validateBlocks } from './lib/vocabCore.js';
 import { blocksFromSnippet } from './lib/structured.js';
 import { analyzeHtml, validateHtml } from './lib/analyze.js';
-import { createJob, getJob, snapshot, overrideType, generateFor, resultsCsv, cancelJob } from './lib/jobs.js';
+import { createJob, getJob, snapshot, overrideType, setPublished, checkWayback, generateFor, resultsCsv, cancelJob } from './lib/jobs.js';
 import { PAGE_TYPES, SCHEMA_NOTES } from './lib/schemaTypes.js';
 import { fetchUrl } from './lib/http.js';
 import { getSettings } from './settings.js';
 import { setRenderer, resolveHtml } from './lib/jsSchema.js';
 import { renderUrl } from './render.js';
 
-setRenderer(renderUrl);
+setRenderer(renderUrl, { real: true });
 
 let ready = null;
 export function loadVocab() {
@@ -95,7 +95,9 @@ export async function backend(path, body = {}, method = 'POST') {
     if (!action) return snapshot(job, Number(new URLSearchParams(qs).get('since')) || 0);
     if (action === '/cancel') { cancelJob(job); return { ok: true }; }
     if (action === '/type') return { result: overrideType(job, body.url, body.pageType) };
-    if (action === '/generate') return { items: await generateFor(job, body.urls) };
+    if (action === '/date') return { result: setPublished(job, body.url, body.date) };
+    if (action === '/wayback') return { results: await checkWayback(job, body.urls) };
+    if (action === '/generate') return { items: await generateFor(job, body.urls, { details: body.details }) };
     if (action === '/export') {
       const name = `schema-audit-${(job.discovery?.origin || 'urls').replace(/^https?:\/\//, '').replace(/[^\w.-]+/g, '_')}.csv`;
       download(name, '﻿' + resultsCsv(job), 'text/csv');

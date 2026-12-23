@@ -1,18 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { toast } from 'sonner';
-import { Globe, Search, Square, Copy, ExternalLink, Check, Flag, FileSpreadsheet, FileArchive, Braces, FileText } from 'lucide-react';
+import { Globe, Search, Square, Copy, ExternalLink, Check, Flag, History, ShieldCheck, FileSpreadsheet, FileArchive, Braces, FileText } from 'lucide-react';
 import { Card, HeroCard, ArrowCycle, UnderlineTabs, Button, Input, Textarea, Select, Segmented, Dropzone, Ticker, Tag, Tip, Dialog, Code, ErrorNote, Field, Disclosure, cn } from '../components/ui.jsx';
 import { api, ext, download, copyText } from '../lib/api.js';
-import { buildReport } from '../lib/report.js';
+import { buildReport, validatorText } from '../lib/report.js';
+import { ValidationReport } from '../components/Validation.jsx';
+import SiteDetails, { useSiteDetails } from '../components/SiteDetails.jsx';
+import { cleanDetails } from '../lib/details.js';
 import BeforeAfter, { BeforeAfterTable } from '../components/BeforeAfter.jsx';
 import { zip, xlsxText } from '../lib/xlsx.js';
 
 const STATUS = { none: ['No schema', 'bad'], partial: ['Partial', 'warn'], complete: ['Complete', 'ok'], error: ['Failed', 'mute'] };
-const FLAG_LABEL = { 'low-confidence': 'page type is a guess', duplicate: 'same type added twice', mismatch: 'values not on the page', canonical: 'canonical points elsewhere', 'js-partial': 'JavaScript schema, may be incomplete', 'js-unchecked': 'JavaScript not checked' };
+const FLAG_LABEL = { 'low-confidence': 'page type is a guess', duplicate: 'same type added twice', mismatch: 'values not on the page', canonical: 'canonical points elsewhere', 'js-partial': 'JavaScript schema, may be incomplete', 'js-unchecked': 'JavaScript not checked', 'date-conflict': 'conflicting publish dates', 'date-guess': 'check the publish date', 'older-page': 'older than its publish date', 'soft-404': 'says page not found', 'js-redirect': 'JavaScript redirect', 'js-noindex': 'noindex problem' };
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const PAGE = 100;
 const pl = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+// '2026-05-25T00:00:00+05:30' → '25 May 2026', using the date as written (no timezone shift).
+const day = (iso) => new Date(`${iso.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 const ease = [0.22, 1, 0.36, 1];
 
 function csvCell(v) {
@@ -35,6 +40,7 @@ export default function Bulk({ meta }) {
   const [filters, setFilters] = useState({ q: '', status: '', type: '', missing: '' });
   const [gen, setGen] = useState(null); // { urls, items | null, error }
   const tableRef = useRef(null);
+  const [details, setDetails] = useSiteDetails(results.length ? site(results) : '');
 
   // Settings (extension) decide the default page cap.
   useEffect(() => { ext()?.getSettings().then((s) => setMaxUrls(String(s.maxUrls))); }, []);
@@ -66,8 +72,10 @@ export default function Bulk({ meta }) {
   }
 
   const poller = useRef(null);
+  const jobId = useRef('');
   function start(id) {
     clearTimeout(poller.current);
+    jobId.current = id;
     setResults([]); setSummary(null); setFilters({ q: '', status: '', type: '', missing: '' });
     setJob({ id, phase: 'queued' });
     history.replaceState(null, '', `#job=${id}`);
@@ -96,9 +104,38 @@ export default function Bulk({ meta }) {
     } catch (e) { toast.error(e.message); }
   }
 
+  const replace = (list) => { const m = new Map(list.map((r) => [r.url, r])); setResults((rs) => rs.map((r) => m.get(r.url) || r)); };
+  async function refreshSummary() { const snap = await api(`/api/jobs/${job.id}?since=999999`, null, 'GET'); setSummary(snap.summary); }
+
+  // Wayback Machine lookups, a few at a time so results appear as they come in.
+  const [wayback, setWayback] = useState(null); // { done, total } while running
+  const waybackStop = useRef(false);
+  async function runWayback(urls) {
+    waybackStop.current = false;
+    const id = job.id; const seen = [];
+    setWayback({ done: 0, total: urls.length });
+    try {
+      for (let i = 0; i < urls.length && !waybackStop.current; i += 4) {
+        const { results: got } = await api(`/api/jobs/${id}/wayback`, { urls: urls.slice(i, i + 4) });
+        if (jobId.current !== id) return; // a new scan started
+        replace(got); seen.push(...got);
+        setWayback({ done: Math.min(urls.length, i + 4), total: urls.length });
+      }
+      await refreshSummary();
+      const n = (f) => seen.filter(f).length;
+      const parts = [`${n((r) => r.wayback?.date)} found`, `${n((r) => r.wayback?.none)} never saved`];
+      if (n((r) => r.wayback?.error)) parts.push(`${n((r) => r.wayback?.error)} couldn't be checked`);
+      const older = n((r) => r.review?.some((f) => f.code === 'older-page'));
+      toast.success(`Wayback Machine: ${parts.join(', ')}${older ? `. ${pl(older, 'page')} older than the date shown` : ''}`, { duration: 7000 });
+    } catch (e) { toast.error(e.message); } finally { setWayback(null); }
+  }
+  async function useDate(url, date) {
+    try { const { result } = await api(`/api/jobs/${job.id}/date`, { url, date }); replace([result]); await refreshSummary(); toast.success(`Publish date set to ${day(date)}`); } catch (e) { toast.error(e.message); }
+  }
+
   async function generate(urls, tab = 'code') {
     setGen({ urls, tab, items: null });
-    try { const { items } = await api(`/api/jobs/${job.id}/generate`, { urls }); setGen((g) => (g?.urls === urls ? { ...g, items } : g)); }
+    try { const { items } = await api(`/api/jobs/${job.id}/generate`, { urls, details: cleanDetails(details) }); setGen((g) => (g?.urls === urls ? { ...g, items } : g)); }
     catch (e) { setGen((g) => (g?.urls === urls ? { ...g, items: [], error: e.message } : g)); }
   }
 
@@ -121,7 +158,7 @@ export default function Bulk({ meta }) {
           <AnimatePresence mode="wait" initial={false}>
             <motion.div key={mode} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.2, ease }}>
               {mode === 'domain' ? (
-                <Field label="Domain" hint="We'll find the pages for you.">
+                <Field label="Domain" hint="Add a path to scan only that part, like example.com/blog.">
                   <Input icon={Globe} value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="example.com" inputMode="url" aria-label="Domain" />
                 </Field>
               ) : (
@@ -153,13 +190,14 @@ export default function Bulk({ meta }) {
       {summary && results.length > 0 && (
         <>
           <Overview summary={summary} onFilter={applyFilter} />
+          <SiteDetails details={details} set={setDetails} results={results} />
           <Plan results={results} meta={meta} onView={applyFilter} onGenerate={generate} />
           <div className="grid gap-5 lg:grid-cols-2">
             <SchemaTable summary={summary} onFilter={applyFilter} />
             <TypeTable summary={summary} onFilter={applyFilter} />
           </div>
           <div ref={tableRef} className="scroll-mt-6">
-            <Pages results={results} meta={meta} filters={filters} setFilters={setFilters} summary={summary} onType={changeType} onGenerate={generate}
+            <Pages results={results} meta={meta} filters={filters} setFilters={setFilters} summary={summary} onType={changeType} onGenerate={generate} onWayback={runWayback} wayback={wayback} stopWayback={() => { waybackStop.current = true; }} onDate={useDate} running={running}
               onExport={() => download(stamp(results, 'audit', 'xlsx'), buildReport({ results, site: site(results) }), XLSX)} />
           </div>
         </>
@@ -197,10 +235,16 @@ function Progress({ job }) {
   const d = job.discovery;
   let note = '';
   if (d) {
-    if (d.source === 'sitemap') note = `${d.totalFound?.toLocaleString()} pages in the sitemap${d.truncated ? `, checking ${d.scanned?.toLocaleString()}` : ''}`;
-    else if (d.source === 'crawl') note = `No sitemap. Found ${d.totalFound} pages by following links.`;
+    if (d.source === 'sitemap') note = `${d.totalFound?.toLocaleString()} pages ${d.section ? `under ${d.section}` : 'in the sitemap'}${d.notInSitemap ? ` (${d.notInSitemap} missing from the sitemap)` : ''}${d.truncated ? `, checking ${d.scanned?.toLocaleString()}` : ''}`;
+    else if (d.source === 'crawl') note = `No usable sitemap. Found ${d.totalFound} pages by following links.`;
     else note = `${d.totalFound?.toLocaleString()} URLs${d.truncated ? `, checking the first ${d.scanned}` : ''}`;
   }
+  // Say so when the list of pages may be incomplete.
+  const gaps = [];
+  if (d?.refused) gaps.push('the site refused to show its sitemap, so only linked pages were found');
+  if (d?.failed) gaps.push(`${pl(d.failed, 'sitemap')} couldn't be read`);
+  if (d?.unread) gaps.push(`${pl(d.unread, 'sitemap')} skipped because the site was slow`);
+  if (d?.otherSites && d.otherSites > (d.totalFound || 0)) gaps.push(`the sitemap mostly lists another website (${d.otherSites.toLocaleString()} pages)`);
   const pct = job.total ? job.done / job.total : 0;
   const indeterminate = ['queued', 'discovering'].includes(job.phase);
   const live = !['done', 'failed', 'cancelled'].includes(job.phase);
@@ -216,6 +260,7 @@ function Progress({ job }) {
             : <motion.div className="h-full origin-left rounded-full bg-sky" initial={false} animate={{ scaleX: pct || (live ? 0.02 : 1) }} transition={{ duration: 0.5, ease }} />}
         </div>
         {note && <p className="mt-2.5 text-[12.5px] text-mute">{note}</p>}
+        {gaps.length > 0 && <p className="mt-2.5 rounded-lg bg-petal/50 px-3 py-2 text-[13px]"><b>Some pages may be missing:</b> {gaps.join('; ')}. {d.failed || d.unread ? 'Scan again, or upload the list of URLs.' : ''}</p>}
       </Card>
     </motion.div>
   );
@@ -362,7 +407,7 @@ function TypeTable({ summary, onFilter }) {
 }
 
 // ------------------------------------------------------------ all pages
-function Pages({ results, meta, filters, setFilters, summary, onType, onGenerate, onExport }) {
+function Pages({ results, meta, filters, setFilters, summary, onType, onGenerate, onExport, onWayback, wayback, stopWayback, onDate, running }) {
   const [limit, setLimit] = useState(PAGE);
   useEffect(() => setLimit(PAGE), [filters]);
   const { q, status, type, missing } = filters;
@@ -376,6 +421,7 @@ function Pages({ results, meta, filters, setFilters, summary, onType, onGenerate
   const typeOpts = Object.entries(meta?.pageTypes || {}).map(([value, v]) => ({ value, label: v.label }));
   const set = (k) => (val) => setFilters((f) => ({ ...f, [k]: val }));
   const okRows = rows.filter((r) => r.status !== 'error');
+  const posts = okRows.filter((r) => ['blog_post', 'case_study'].includes(r.pageType));
 
   return (
     <Card>
@@ -386,6 +432,13 @@ function Pages({ results, meta, filters, setFilters, summary, onType, onGenerate
           <Button variant="primary" disabled={!okRows.length} onClick={() => onGenerate(okRows.map((r) => r.url))}>Get code for {okRows.length}</Button>
         </div>
       </div>
+      {posts.length > 0 && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-wash/60 px-4 py-3">
+          <p className="min-w-0 flex-1 basis-72 text-[13px] text-mute"><b className="text-ink">Not sure about a publish date?</b> See when the Wayback Machine first saved each blog post. It shows the page is at least that old. Sends these addresses to archive.org.</p>
+          {wayback ? <div className="flex items-center gap-2"><span className="text-[13px] tabular-nums text-mute" aria-live="polite">Checking {wayback.done} / {wayback.total}</span><Button size="sm" onClick={stopWayback}><Square className="size-3" /> Stop</Button></div>
+            : <Button size="sm" disabled={running} onClick={() => onWayback(posts.map((r) => r.url))}><History className="size-3.5" /> Check {pl(posts.length, 'blog post')} with Wayback Machine</Button>}
+        </div>
+      )}
       <div className="mt-4 flex flex-wrap gap-2">
         <div className="min-w-52 flex-1"><Input icon={Search} type="search" value={q} onChange={(e) => set('q')(e.target.value)} placeholder="Search pages" aria-label="Search pages" /></div>
         <Select className="w-44" value={status} onChange={set('status')} aria-label="Status" searchable={false}
@@ -402,7 +455,7 @@ function Pages({ results, meta, filters, setFilters, summary, onType, onGenerate
           <span>Page</span><span>Type</span><span>Has</span><span>Missing</span><span>Status</span><span />
         </div>
         <div className="divide-y divide-line">
-          {rows.slice(0, limit).map((r) => <PageRow key={r.url} r={r} typeOpts={typeOpts} onType={onType} onGenerate={onGenerate} />)}
+          {rows.slice(0, limit).map((r) => <PageRow key={r.url} r={r} typeOpts={typeOpts} onType={onType} onGenerate={onGenerate} onDate={onDate} />)}
           {!rows.length && <p className="px-4 py-10 text-center text-mute">No pages match.</p>}
         </div>
       </div>
@@ -411,14 +464,14 @@ function Pages({ results, meta, filters, setFilters, summary, onType, onGenerate
   );
 }
 
-function PageRow({ r, typeOpts, onType, onGenerate }) {
+function PageRow({ r, typeOpts, onType, onGenerate, onDate }) {
   const [label, tone] = STATUS[r.status];
   const path = r.url.replace(/^https?:\/\/(www\.)?/, '');
   if (r.status === 'error') {
     return (
       <div className="grid gap-1 px-4 py-3 lg:grid-cols-[minmax(0,2.2fr)_1fr_90px_84px] lg:items-center lg:gap-3">
         <a href={r.url} target="_blank" rel="noopener noreferrer" className="truncate font-semibold hover:text-link">{path}</a>
-        <span className="text-[13px] text-mute">{r.error}</span><Tag tone="mute">Failed</Tag><span />
+        <span className="text-[13px] text-mute">{r.error}</span><Tag tone="mute" className="justify-self-start">Failed</Tag><span />
       </div>
     );
   }
@@ -430,6 +483,19 @@ function PageRow({ r, typeOpts, onType, onGenerate }) {
           <span className="truncate">{path}</span><ExternalLink className="size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-60" />
         </a>
         {r.title && <div className="truncate text-[12px] text-mute">{r.title}</div>}
+        {(r.published || r.modified) && r.pageType !== 'listing' && (
+          <Tip content={[r.published && `Published: ${r.published.value} (${r.published.source})`, r.modified && `Updated: ${r.modified.value} (${r.modified.source})`].filter(Boolean).join('\n')}>
+            <span className="mt-0.5 block w-fit cursor-help text-[12px] text-mute">{[r.published && `Published ${day(r.published.value)}`, r.modified && `Updated ${day(r.modified.value)}`].filter(Boolean).join(' · ')}</span>
+          </Tip>
+        )}
+        {r.wayback && (
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[12px] text-mute">
+            {r.wayback.date ? <>
+              <a href={r.wayback.link} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-ink">Online since at least {day(r.wayback.date)}</a>
+              {(!r.published || r.review?.some((f) => f.code === 'older-page')) && <button type="button" onClick={() => onDate(r.url, r.wayback.date)} className="font-semibold text-link underline underline-offset-2">Use this date</button>}
+            </> : <span>{r.wayback.none ? 'Never saved by the Wayback Machine' : r.wayback.error}</span>}
+          </div>
+        )}
         {r.review?.length > 0 && (
           <Tip content={r.review.map((f) => f.message).join('\n')}>
             <span className="mt-1.5 inline-flex max-w-full cursor-help items-center gap-1 rounded-md bg-icy px-1.5 py-0.5 text-[11.5px] font-semibold"><Flag className="size-3" /> <span className="truncate">{FLAG_LABEL[r.review[0].code] || 'Needs review'}{r.review.length > 1 ? ` +${r.review.length - 1}` : ''}</span></span>
@@ -477,26 +543,26 @@ function GenerateDialog({ gen, results, onClose }) {
     zip: () => {
       const used = new Set();
       const slug = (u) => { const b = u.replace(/^https?:\/\/(www\.)?/, '').replace(/[?#].*$/, '').replace(/\/$/, '').replace(/[^\w.-]+/g, '_').slice(0, 120) || 'page'; let k = b; for (let n = 2; used.has(k); n++) k = `${b}-${n}`; used.add(k); return k; };
-      const out = []; const index = [['File', 'URL', 'Page type', 'Schema types', 'Fields to fill in', 'Needs review']];
+      const out = []; const index = [['File', 'URL', 'Page type', 'Schema types', 'Fields to fill in', 'Validator', 'Needs review']];
       for (const i of ok) {
         const name = slug(i.url);
-        out.push({ name: `json/${name}.json`, data: JSON.stringify(i.jsonld, null, 2) }, { name: `html/${name}.html`, data: i.script });
-        index.push([name, i.url, i.pageTypeLabel, i.types, i.todos.join(' | ') || 'none', checks(i).join(' | ')]);
+        out.push({ name: `${name}.json`, data: JSON.stringify(i.jsonld, null, 2) });
+        index.push([name, i.url, i.pageTypeLabel, i.types, i.todos.join(' | ') || 'none', validatorText(i.validation), checks(i).join(' | ')]);
       }
       out.push({ name: 'index.csv', data: '﻿' + index.map((r) => r.map(csvCell).join(',')).join('\r\n') });
-      out.push({ name: 'README.txt', data: `Schema Studio export for ${site(results)}\n\njson/  JSON-LD per page\nhtml/  the same code in a <script> tag, ready for the page <head>\nindex.csv  which file is which URL, and what to fill in\n\nReplace every "TODO: ..." value, then test at https://search.google.com/test/rich-results\n` });
+      out.push({ name: 'README.txt', data: `Schema Studio export for ${site(results)}\n\nOne .json file per page, with the full schema (JSON-LD).\nindex.csv  which file is which URL, and what to fill in\n\nTo add it: paste the JSON into your SEO plugin's custom schema box. If you edit the page's HTML yourself,\nput it between <script type="application/ld+json"> and </script> in the <head>.\n\nReplace every "TODO: ..." value, then test at https://search.google.com/test/rich-results\n` });
       download(stamp(results, 'bulk', 'zip'), zip(out), 'application/zip');
     },
-    json: () => download(stamp(results, 'bulk', 'json'), JSON.stringify(ok.map(({ url, pageType, types, todos, mismatches, duplicates, jsonld }) => ({ url, pageType, types, todos, needsReview: [...(mismatches || []), ...(duplicates || [])], jsonld })), null, 2), 'application/json'),
+    json: () => download(stamp(results, 'bulk', 'json'), JSON.stringify(ok.map(({ url, pageType, types, todos, mismatches, duplicates, jsonld, validation }) => ({ url, pageType, types, todos, validator: validatorText(validation), needsReview: [...(mismatches || []), ...(duplicates || [])], jsonld })), null, 2), 'application/json'),
     csv: () => {
-      const rows = [['URL', 'Page type', 'Schema types', 'Fields to fill in', 'Script']];
-      ok.forEach((i) => rows.push([i.url, i.pageTypeLabel, i.types, i.todos.join(' | ') || 'none', `<script type="application/ld+json">${JSON.stringify(i.jsonld)}</script>`]));
+      const rows = [['URL', 'Page type', 'Schema types', 'Fields to fill in', 'Validator', 'JSON-LD']];
+      ok.forEach((i) => rows.push([i.url, i.pageTypeLabel, i.types, i.todos.join(' | ') || 'none', validatorText(i.validation), JSON.stringify(i.jsonld, null, 2)]));
       download(stamp(results, 'bulk', 'csv'), '﻿' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n'), 'text/csv');
     },
   };
 
   return (
-    <Dialog open={!!gen} onOpenChange={(o) => !o && onClose()} title={title} subtitle={single ? gen?.urls[0] : ''} wide={single}>
+    <Dialog open={!!gen} onOpenChange={(o) => !o && onClose()} title={title} subtitle={single ? gen?.urls[0] : ''} wide>
       {!items && <div className="grid gap-3">{[0, 1, 2].map((i) => <div key={i} className="h-10 animate-pulse rounded-xl bg-wash" />)}</div>}
       {gen?.error && <ErrorNote>{gen.error}</ErrorNote>}
       {items && single && ok[0] && <SingleCode key={gen.urls[0]} it={ok[0]} checks={checks(ok[0])} startTab={gen.tab} />}
@@ -504,6 +570,16 @@ function GenerateDialog({ gen, results, onClose }) {
         <div className="grid gap-4">
           <div className="flex flex-wrap gap-2">
             {Object.entries(ok.reduce((m, i) => ({ ...m, [i.pageTypeLabel]: (m[i.pageTypeLabel] || 0) + 1 }), {})).map(([k, n]) => <Tag key={k} tone="line" className="text-[12.5px]">{k} · {n}</Tag>)}
+          </div>
+          <ValidatorSummary items={ok} />
+          <div>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[13px] font-semibold">Full JSON for each page</span>
+              <Button size="sm" onClick={async () => { await copyText(JSON.stringify(ok.map((i) => ({ url: i.url, schema: i.jsonld })), null, 2)); toast.success(`JSON for ${pl(ok.length, 'page')} copied`); }}><Copy className="size-3.5" /> Copy all JSON</Button>
+            </div>
+            <div className="grid max-h-[46vh] gap-2 overflow-y-auto overscroll-contain pr-1">
+              {ok.map((i) => <PageJson key={i.url} it={i} />)}
+            </div>
           </div>
           <div>
             <div className="mb-2 text-[13px] font-semibold">Before vs after</div>
@@ -513,13 +589,50 @@ function GenerateDialog({ gen, results, onClose }) {
           {ok.some((i) => i.todos.length) && <p className="rounded-xl bg-petal/60 px-4 py-3 text-[13.5px]"><b>{ok.reduce((n, i) => n + i.todos.length, 0)} TODO fields</b> to fill in before publishing.</p>}
           <div className="grid gap-3 sm:grid-cols-2">
             <DlCard icon={FileSpreadsheet} bg="bg-green" title="Excel report" text="Best for sharing" onClick={files.xlsx} />
-            <DlCard icon={FileArchive} bg="bg-icy" title="ZIP of files" text="One file per page" onClick={files.zip} />
-            <DlCard icon={Braces} bg="bg-petal" title="JSON" text="For scripts and APIs" onClick={files.json} />
+            <DlCard icon={FileArchive} bg="bg-icy" title="ZIP of files" text="One JSON file per page" onClick={files.zip} />
+            <DlCard icon={Braces} bg="bg-petal" title="JSON" text="All pages in one file" onClick={files.json} />
             <DlCard icon={FileText} bg="bg-wash-2" title="CSV" text="For CMS import plugins" onClick={files.csv} />
           </div>
         </div>
       )}
     </Dialog>
+  );
+}
+
+const VERDICT = { errors: ['bad', (v) => pl(v.errors, 'error')], blanks: ['warn', (v) => `${v.blanks} to fill in`], passed: ['ok', () => 'Validator passed'] };
+function Verdict({ v }) {
+  if (!v) return null;
+  const [tone, text] = VERDICT[v.status];
+  return <Tag tone={tone}>{text(v)}</Tag>;
+}
+
+/** The validator runs on every page's new code; say plainly how it went. */
+function ValidatorSummary({ items }) {
+  const checked = items.filter((i) => i.validation);
+  if (!checked.length) return null;
+  const n = (st) => checked.filter((i) => i.validation.status === st).length;
+  const bad = n('errors'); const blanks = n('blanks');
+  return (
+    <div className={cn('flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl px-4 py-3 text-[13.5px]', bad ? 'bg-pink/40' : blanks ? 'bg-petal/50' : 'bg-green/60')}>
+      <b className="flex items-center gap-2"><ShieldCheck className="size-4" /> Validator checked {pl(checked.length, 'page')}</b>
+      {n('passed') > 0 && <span>{n('passed')} passed</span>}
+      {blanks > 0 && <span>{blanks} with blanks to fill in, no errors</span>}
+      {bad > 0 && <span>{bad} with errors</span>}
+    </div>
+  );
+}
+
+function PageJson({ it }) {
+  const json = JSON.stringify(it.jsonld, null, 2);
+  return (
+    <Disclosure className="shrink-0" title={<span className="block truncate text-[13px]">{it.url.replace(/^https?:\/\/(www\.)?/, '')}</span>}
+      right={<Verdict v={it.validation} />}>
+      <div className="grid gap-2 p-3">
+        {it.validation?.issues.length > 0 && <ul className="list-disc rounded-lg bg-wash px-7 py-2 text-[12.5px]">{it.validation.issues.slice(0, 8).map((x) => <li key={x.message}>{x.severity === 'error' ? <b className="text-bad">Error: </b> : 'Suggestion: '}{x.message}</li>)}</ul>}
+        <Code text={json} className="max-h-[60vh]" />
+        <Button size="sm" className="justify-self-start" onClick={async () => { await copyText(json); toast.success('Copied to clipboard'); }}><Copy className="size-3.5" /> Copy JSON</Button>
+      </div>
+    </Disclosure>
   );
 }
 
@@ -540,24 +653,23 @@ function SingleCode({ it, checks, startTab = 'code' }) {
   const counts = `${(it.newTypes || []).length} new type${(it.newTypes || []).length === 1 ? '' : 's'}`;
   return (
     <div className="grid gap-4">
-      <UnderlineTabs value={tab} onChange={setTab} items={[['code', 'Code'], ['compare', <>Before vs after <Tag tone="new">{counts}</Tag></>]]} />
-      {tab === 'compare' ? <BeforeAfter it={it} /> : <>
+      <UnderlineTabs value={tab} onChange={setTab} items={[['code', 'Code'], ['check', <>Validator <Verdict v={it.validation} /></>], ['compare', <>Before vs after <Tag tone="new">{counts}</Tag></>]]} />
+      {tab === 'check' ? (it.report ? <ValidationReport r={it.report} /> : <p className="text-mute">The validator isn't available.</p>) : tab === 'compare' ? <BeforeAfter it={it} /> : <>
       <div className="flex flex-wrap gap-1">{it.types.map((t) => <Tag key={t} tone={it.newTypes.includes(t) ? 'new' : 'line'}>{t}{it.newTypes.includes(t) ? ' · new' : ''}</Tag>)}</div>
       {checks.length > 0 ? (
         <div className="rounded-xl bg-icy/60 px-4 py-3 text-[13.5px]"><b>Check before publishing</b><ul className="mt-1 list-disc pl-5">{checks.map((c) => <li key={c}>{c}</li>)}</ul></div>
       ) : <p className="flex items-center gap-2 text-[13.5px] font-semibold text-ok"><Check className="size-4" /> Matches what's on the page.</p>}
       {it.todos.length > 0 && <div className="rounded-xl bg-petal/60 px-4 py-3 text-[13.5px]"><b>Fill in {it.todos.length} field{it.todos.length > 1 ? 's' : ''}</b><ul className="mt-1 list-disc pl-5">{it.todos.map((t) => <li key={t}>{t}</li>)}</ul></div>}
-      <Code text={`<script type="application/ld+json">\n${json}\n</script>`} className="max-h-[45vh]" />
+      <Code text={json} className="max-h-[45vh]" />
       <div className="flex flex-wrap gap-2">
-        <Button variant="primary" onClick={() => copy(it.script)}><Copy className="size-4" /> Copy script tag</Button>
-        <Button onClick={() => copy(json)}>Copy JSON</Button>
+        <Button variant="primary" onClick={() => copy(json)}><Copy className="size-4" /> Copy JSON</Button>
         <Button onClick={() => window.open('https://search.google.com/test/rich-results', '_blank', 'noopener')}><ExternalLink className="size-4" /> Google test</Button>
       </div>
       <Disclosure title="How do I add this?">
         <ol className="list-decimal space-y-1 px-9 py-3 text-[13.5px]">
-          <li>Copy the script tag.</li>
-          <li>Paste it in the page's <code>&lt;head&gt;</code> or your SEO plugin.</li>
-          <li>Replace any TODO values.</li>
+          <li>Copy the JSON and replace any TODO values.</li>
+          <li>Paste it into your SEO plugin's custom schema box (Rank Math, Yoast…).</li>
+          <li>Editing the page's HTML yourself? <button type="button" className="font-semibold text-link underline underline-offset-2" onClick={() => copy(it.script)}>Copy the HTML version</button> and paste it in the <code>&lt;head&gt;</code>.</li>
           <li>Run Google's test on the live page.</li>
         </ol>
       </Disclosure>

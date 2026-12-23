@@ -107,8 +107,8 @@ export function BeforeAfterTable({ items }) {
         {items.map((i) => (
           <div key={i.url} className="grid gap-1.5 px-4 py-2.5 text-[12.5px] sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1.2fr)_minmax(0,1.4fr)] sm:gap-3">
             <span className="truncate font-semibold" title={i.url}>{i.url.replace(/^https?:\/\/(www\.)?/, '')}</span>
-            <span className="flex flex-wrap gap-1">{(i.existingTypes || []).length ? i.existingTypes.slice(0, 6).map((t) => <Tag key={t} tone="line">{t}</Tag>) : <span className="text-faint">None</span>}</span>
-            <span className="flex flex-wrap gap-1">{(i.newTypes || []).length ? i.newTypes.map((t) => <Tag key={t} tone="new">+ {t}</Tag>) : <span className="text-faint">Nothing new</span>}</span>
+            <span className="flex flex-wrap content-start items-start gap-1">{(i.existingTypes || []).length ? i.existingTypes.slice(0, 6).map((t) => <Tag key={t} tone="line">{t}</Tag>) : <span className="text-faint">None</span>}</span>
+            <span className="flex flex-wrap content-start items-start gap-1">{(i.newTypes || []).length ? i.newTypes.map((t) => <Tag key={t} tone="new">+ {t}</Tag>) : <span className="text-faint">Nothing new</span>}</span>
           </div>
         ))}
       </div>

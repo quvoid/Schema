@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createJob, getJob, snapshot, overrideType, generateFor, resultsCsv, cancelJob } from './lib/jobs.js';
+import { createJob, getJob, snapshot, overrideType, setPublished, checkWayback, generateFor, resultsCsv, cancelJob } from './lib/jobs.js';
 import { PAGE_TYPES, SCHEMA_NOTES } from './lib/schemaTypes.js';
 import { loadVocab, vocabStats, validateBlocks, propertiesFor, isKnownType } from './lib/vocab.js';
 import { analyzeUrl, validateUrl } from './lib/prefill.js';
@@ -91,9 +91,17 @@ const server = http.createServer(async (req, res) => {
         const { url, pageType } = await readJson(req);
         return send(res, 200, { result: overrideType(job, url, pageType) });
       }
-      if (action === '/generate' && req.method === 'POST') {
+      if (action === '/date' && req.method === 'POST') {
+        const { url, date } = await readJson(req);
+        return send(res, 200, { result: setPublished(job, url, date) });
+      }
+      if (action === '/wayback' && req.method === 'POST') {
         const { urls } = await readJson(req);
-        return send(res, 200, { items: await generateFor(job, urls) });
+        return send(res, 200, { results: await checkWayback(job, urls) });
+      }
+      if (action === '/generate' && req.method === 'POST') {
+        const { urls, details } = await readJson(req);
+        return send(res, 200, { items: await generateFor(job, urls, { details }) });
       }
       if (action === '/export' && req.method === 'GET') {
         const name = `schema-audit-${(job.discovery?.origin || 'urls').replace(/^https?:\/\//, '').replace(/[^\w.-]+/g, '_')}.csv`;

@@ -18,7 +18,17 @@ const TONE = {
   none: { fill: C.pink, color: C.badText }, partial: { fill: C.petal, color: C.warnText }, complete: { fill: C.green, color: C.okText }, error: { fill: C.wash, color: C.mute },
 };
 const list = (a) => (a || []).join(' + ');
-const minScript = (graph) => `<script type="application/ld+json">${JSON.stringify(graph)}</script>`;
+// Full, indented JSON. Excel can't hold more than 32,767 characters in a cell, and half a JSON is useless.
+const fullJson = (graph) => { const s = JSON.stringify(graph, null, 2); return s.length < 32000 ? s : 'Too long for one Excel cell. Use the JSON or ZIP download for this page.'; };
+
+/** "Passed" / "3 blanks to fill in" / what is wrong. */
+export function validatorText(v) {
+  if (!v) return 'Not checked';
+  if (v.status === 'errors') return `${v.errors} error${v.errors === 1 ? '' : 's'}: ${v.issues.filter((i) => i.severity === 'error').map((i) => i.message).join('; ')}`;
+  const tips = v.warnings ? ` ${v.warnings} optional suggestion${v.warnings === 1 ? '' : 's'}: ${v.issues.map((i) => i.message).join('; ')}` : '';
+  return (v.status === 'blanks' ? `No errors. ${v.blanks} blank${v.blanks === 1 ? '' : 's'} to fill in.` : 'Passed, no errors.') + tips;
+}
+const validatorCell = (g, base) => ({ v: validatorText(g.validation), s: { ...base, ...(g.validation ? TONE[{ errors: 'High', blanks: 'Medium', passed: 'Done' }[g.validation.status]] : {}) } });
 
 // Reusable cell styles
 const cell = { border: true, valign: 'center' };
@@ -152,6 +162,10 @@ export function buildReport({ results, site = '', generated = null }) {
       { v: top, s: { ...base, wrap: true, color: C.badText } },
       { v: review, s: { ...base, wrap: true, ...(review ? { fill: '#EAF4FE' } : {}) } },
       { v: notes, s: { ...base, wrap: true, color: C.mute } },
+      { v: x.published?.value?.slice(0, 10) || '', s: { ...base, align: 'center' } },
+      { v: x.modified?.value?.slice(0, 10) || '', s: { ...base, align: 'center' } },
+      { v: x.author || '', s: base },
+      { v: x.wayback?.date || (x.wayback?.none ? 'Never saved' : ''), ...(x.wayback?.link ? { link: x.wayback.link } : {}), s: { ...base, align: 'center' } },
     ];
     if (generated) out.push(g ? { v: g.todos.length ? 'Needs input' : 'Ready', s: chip(g.todos.length ? 'Medium' : 'Done') } : { v: '', s: base });
     return out;
@@ -160,6 +174,7 @@ export function buildReport({ results, site = '', generated = null }) {
     { header: 'Page', width: 52 }, { header: 'Priority', width: 11 }, { header: 'Status', width: 14 }, { header: 'Page type', width: 20 },
     { header: 'What to do', width: 44 }, { header: 'Schema it has now', width: 30 }, { header: 'Errors', width: 9 }, { header: 'Warnings', width: 11 },
     { header: 'Main error', width: 44 }, { header: 'Needs review', width: 44 }, { header: 'Notes', width: 30 },
+    { header: 'Published', width: 13 }, { header: 'Updated', width: 13 }, { header: 'Author', width: 26 }, { header: 'First seen (Wayback)', width: 20 },
   ];
   if (generated) pageCols.push({ header: 'Code', width: 13 });
 
@@ -260,14 +275,17 @@ export function buildReport({ results, site = '', generated = null }) {
     const ready = (generated || []).filter((g) => !g.error);
     sheets.push({
       name: 'JSON-LD', headerStyle: head, gridlines: false, tab: C.green,
-      columns: [{ header: 'Page', width: 52 }, { header: 'Schema types', width: 32 }, { header: 'Fill in before publishing', width: 40 }, { header: 'Paste this into the page <head>', width: 90 }],
+      columns: [{ header: 'Page', width: 52 }, { header: 'Schema types', width: 32 }, { header: 'Fill in before publishing', width: 40 }, { header: 'Validator', width: 34 }, { header: 'Full JSON-LD', width: 100 }],
+      // Tall rows so the code is readable (409pt is Excel's limit).
+      heights: Object.fromEntries(ready.map((g, i) => [i + 2, Math.min(409, 12 * fullJson(g.jsonld).split('\n').length + 6)])),
       rows: ready.map((g, i) => {
         const z = zebra(i);
         return [
           { v: g.url.replace(/^https?:\/\/(www\.)?/, ''), link: g.url, s: { ...cell, ...z, color: C.infoText, underline: true } },
           { v: list(g.types), s: { ...cell, ...z, wrap: true } },
           g.todos.length ? { v: g.todos.join('\n'), s: { ...cell, fill: '#FFF0F5', color: C.warnText, wrap: true } } : { v: 'Nothing, ready to paste', s: chip('Done') },
-          { v: minScript(g.jsonld), s: { ...cell, ...z, font: 'Consolas', size: 9, color: C.ink2 } },
+          validatorCell(g, { ...cell, ...z, wrap: true }),
+          { v: fullJson(g.jsonld), s: { ...cell, ...z, font: 'Consolas', size: 9, color: C.ink2, wrap: true } },
         ];
       }),
     });

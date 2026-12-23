@@ -1,6 +1,9 @@
 // Extension: open a page in a muted tab of a separate minimized window and return
 // the finished HTML, so schema added by JavaScript is seen.
-const MAX_TABS = 3;
+import { readWhenSettled } from './lib/settle.js';
+
+// 2–5 pages at once, depending on the computer.
+const MAX_TABS = Math.max(2, Math.min(5, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
 const IDLE_CLOSE_MS = 4000;
 let windowId = null;
 let opening = null;
@@ -18,7 +21,28 @@ function release() {
   active--;
   if (!active) idleTimer = setTimeout(closeWindow, IDLE_CLOSE_MS);
 }
+// act-visible.js has to be there before the page's own scripts, so it is registered
+// for the scanned hosts and removed again when the scan's window closes.
+const SCRIPT_ID = 'act-visible';
+const hosts = new Set();
+let registering = Promise.resolve();
+const dropScript = () => chrome.scripting.unregisterContentScripts({ ids: [SCRIPT_ID] }).catch(() => {});
+dropScript();
+function prepareHost(url) {
+  const h = new URL(url).hostname.replace(/^www\./, '');
+  if (!hosts.has(h)) {
+    hosts.add(h);
+    registering = registering.then(async () => {
+      await dropScript();
+      const matches = [...hosts].flatMap((x) => [`*://${x}/*`, ...(/^[\d.]+$|^localhost$/.test(x) ? [] : [`*://www.${x}/*`])]);
+      await chrome.scripting.registerContentScripts([{ id: SCRIPT_ID, js: ['act-visible.js'], matches, runAt: 'document_start', world: 'MAIN', persistAcrossSessions: false }]);
+    }).catch(() => {}); // without it most pages still work
+  }
+  return registering;
+}
+
 function closeWindow() {
+  hosts.clear(); dropScript();
   const id = windowId;
   windowId = null;
   if (id != null) chrome.windows.remove(id).catch(() => {});
@@ -33,21 +57,6 @@ async function getWindow() {
 }
 addEventListener('pagehide', closeWindow);
 
-// Runs in the page: wait until its JSON-LD stops changing, then return the HTML.
-async function readWhenSettled(maxMs) {
-  const size = () => [...document.querySelectorAll('script[type="application/ld+json" i]')].reduce((n, s) => n + 1 + s.textContent.length, 0);
-  const start = Date.now();
-  let last = size(); let since = Date.now();
-  while (Date.now() - start < maxMs) {
-    await new Promise((r) => setTimeout(r, 500));
-    const now = size();
-    if (now !== last) { last = now; since = Date.now(); }
-    // Found some: 2s of quiet is enough. None yet: give scripts 6s before giving up.
-    if (document.readyState === 'complete' && Date.now() - since >= (last ? 2000 : 6000)) break;
-  }
-  return document.documentElement.outerHTML;
-}
-
 const withTimeout = (p, ms) => {
   let t;
   return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('Timed out opening the page')), ms); })]).finally(() => clearTimeout(t));
@@ -58,6 +67,7 @@ export async function renderUrl(url) {
   await acquire();
   let tab;
   try {
+    await prepareHost(url);
     tab = await chrome.tabs.create({ windowId: await getWindow(), url, active: false });
     chrome.tabs.update(tab.id, { muted: true }).catch(() => {});
     return await withTimeout((async () => {
@@ -67,8 +77,18 @@ export async function renderUrl(url) {
         if (/^https?:/.test(t.url || '')) break;
         await new Promise((r) => setTimeout(r, 200));
       }
-      const [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readWhenSettled, args: [14000] });
-      return r?.result || null;
+      const target = { tabId: tab.id };
+      for (let tries = 0; ; tries++) {
+        try {
+          const [r] = await chrome.scripting.executeScript({ target, injectImmediately: true, func: readWhenSettled, args: [14000] });
+          if (r?.result?.html) return r.result;
+          throw new Error('The page was empty');
+        } catch (e) {
+          // The page moved on while we were reading it (JavaScript redirect): read the new one.
+          if (tries >= 3) throw e;
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      }
     })(), 25000);
   } finally {
     if (tab) await chrome.tabs.remove(tab.id).catch(() => {});

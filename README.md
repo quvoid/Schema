@@ -14,7 +14,13 @@ Everything runs in the browser. No server, no account, no tracking.
 - **Needs review:** pages flagged for a human look: a page type it's unsure about, duplicate schema blocks (two Organization nodes), schema values not visible on the page (names, prices, ratings, both in existing and generated markup), canonical pointing elsewhere.
 - **Settings:** parallel requests, delay between requests, max URLs, whether to respect robots.txt (on by default, and it honours Crawl-delay), and whether to check JavaScript pages in a browser tab.
 
-**Schema added by JavaScript** (Angular, Next.js, tag managers): when a page's HTML shows no schema, it is opened in a real browser and the finished page is read. The extension uses a muted tab in a minimized window; the web app uses the installed Chrome, headless (`CHROME_PATH` to override, `RENDER_CONCURRENCY` default 3; off when `HOST` isn't local unless `RENDER_JS=1`). See `lib/jsSchema.js`.
+**Schema added by JavaScript** (Angular, Next.js, tag managers): when a page's HTML shows no schema, it is opened in a real browser and the finished page is read. The extension uses a muted tab in a minimized window; the web app uses the installed Chrome, headless (`CHROME_PATH` to override, `RENDER_CONCURRENCY` default 3; off when `HOST` isn't local unless `RENDER_JS=1`). When a page has only part of its schema, three pages of each template are opened, and the rest too if any of them gains something. `test/fixtures-js.js` is a small site of JavaScript traps used by the tests. See `lib/jsSchema.js`.
+
+**Finding pages:** every sitemap in robots.txt is read, plus the usual addresses when those list few pages, nested indexes and sitemaps listed among ordinary pages. If fewer than 50 pages are listed, links are followed too. Unreadable sitemaps are reported, never skipped silently.
+
+**Validator in bulk:** generated code is validated automatically; the result is shown per page and included in every download.
+
+**Wayback Machine:** a button in Bulk audit looks up when archive.org first saved each blog post, and flags posts that are older than their stated publish date. It never changes a date by itself.
 
 ### Install (developer mode)
 ```bash
@@ -44,7 +50,7 @@ Audit and generate schema.org structured data for a whole site.
 3. **Scan:** each page is checked for existing JSON-LD, Microdata and RDFa, and the markup is validated: broken JSON, missing required or recommended properties.
 4. **Detect the page type** (homepage, blog post, listing, product, category, service, FAQ, profile, event, job, location, recipe, video, course, pricing, case study, legal, general). Detection uses URL structure, CMS body classes (WordPress/Shopify), Open Graph, existing schema and on-page signals such as price + cart, Q&A blocks or embedded video. Each decision shows a confidence level and the reasons behind it, and you can change any page's type.
 5. **Report:** counts of URLs with schema, without schema, partial and complete. You also get *Schema needed*, a count of URLs per schema type (need / have / missing), and *Page types*, with each type's URL count and the schema it should have.
-6. **Generate:** a connected JSON-LD `@graph` (Organization, WebSite, typed WebPage, BreadcrumbList, plus the main entity) for one URL or in bulk. Bulk results download as CSV (URL + `<script>` tag) or JSON. Values that can't be read from the page are emitted as `"TODO: …"` and listed, never invented.
+6. **Generate:** a connected JSON-LD `@graph` (Organization, WebSite, typed WebPage, BreadcrumbList, plus the main entity) for one URL or in bulk. Bulk results are full, indented JSON: on screen per page, and as Excel, ZIP (one .json per page), JSON or CSV. An **Author & organization** panel adds the same author, organization, URLs and logo to every page. Values that can't be read from the page are emitted as `"TODO: …"` and listed, never invented.
 
 ## Run
 

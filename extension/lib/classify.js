@@ -12,7 +12,7 @@ const TAXONOMY = /^(category|categories|tag|tags|topics?|archive|archives|author
 
 const has = (types, fam) => types.some((t) => (FAMILY[fam] || [fam]).includes(t));
 
-export function classify(page, url) {
+export function classify(page, url, { childCount = 0 } = {}) {
   const u = new URL(url);
   let path = decodeURIComponent(u.pathname).toLowerCase().replace(/\/index\.(html?|php|aspx?)$/, '/').replace(/\.(html?|php|aspx?)$/, '');
   let segs = path.split('/').filter(Boolean);
@@ -42,6 +42,7 @@ export function classify(page, url) {
   if (blogIdx >= 0) {
     const sec = segs.slice(0, blogIdx + 1).join('/');
     if (blogIdx === depth - 1) add('listing', 45, `/${sec}/ index URL`);
+    else if (childCount >= 2) add('listing', 60, `Has ${childCount} pages under it`);
     else if (TAXONOMY.test(segs[blogIdx + 1])) add('listing', 45, `/${sec}/${segs[blogIdx + 1]}/ archive URL`);
     else add('blog_post', 45, `URL inside /${sec}/`);
   }
